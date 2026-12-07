@@ -1,0 +1,29 @@
+# Dataset (large; owned by VizExperts)
+dataset/
+
+# Claude Code
+CLAUDE.md
+CLAUDE.local.md
+.claude/
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+*.egg-info/
+build/
+dist/
+
+# Testing
+.pytest_cache/
+.hypothesis/
+
+# Generated outputs
+out/
+outputs/
+
+# Editor / OS
+.vscode/
+Thumbs.db
+desktop.ini
