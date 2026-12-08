@@ -2,8 +2,10 @@
 
 Evidence: direction-aware edge score. For each outline pixel p with outward normal n,
     ratio(p) = max_{t=-4..4} |g(p + t n) . n| / max(ring median |g|, floor)
-score = median ratio over the outline, maximised over shifts (+/-8 px) and, for hex parts, rotations
-about the blob centroid (0-55 deg). Hex parts are decided on the corner score at the best pose.
+score = median ratio over the outline, maximised over shifts (+/-8 px; hex parts +/-4 px) and, for hex
+parts, rotations about the blob centroid (0-55 deg). Hex parts are decided on the corner score at the
+best pose. Thresholds are calibrated per setup (test case) from its labelled images, with 0.9 slack on
+the present minimum. Hex parts with interior/ring texture < 0.5 are UNCERTAIN (LOW_TEXTURE: occluded).
 
 Run:  .venv\\Scripts\\python.exe detect.py
 """
@@ -24,9 +26,11 @@ FLOOR_FRAC = 0.25                                        # floor = 0.25 x image 
 FLAT_FRAC = 0.10                                         # FLAT_INTERIOR: interior median |g| < 0.1 x floor
 CORNER_FRAC, INTERIOR_ERODE, PAD = 0.20, 3, 12
 SHIFTS = np.array([(dx, dy) for dy in range(-8, 9, 2) for dx in range(-8, 9, 2)], np.float32)
-ZERO_SHIFT = int(np.nonzero((SHIFTS == 0).all(axis=1))[0][0])
+HEX_SHIFTS = np.array([(dx, dy) for dy in range(-4, 5, 2) for dx in range(-4, 5, 2)], np.float32)
 HEX_ANGLES = tuple(range(0, 60, 5))
-ROUND_IOU, HEX_IOU = 0.90, 0.85                          # self-overlap at 30 deg / 60 deg
+ROUND_IOU, HEX_IOU = 0.95, 0.85                          # self-overlap at 30 deg / 60 deg
+TEXTURE_MIN = 0.5                                        # hex: interior/ring median below this -> LOW_TEXTURE
+SLACK = 0.9                                              # present threshold = 0.9 x present minimum
 
 TC1, TC2 = DATASET, os.path.join(DATASET, "TestCase2")
 IMAGES = [("tc1_bg", TC1, "BG_00.png"), ("tc1_ti", TC1, "BG_00_TestImage.png"),
@@ -101,8 +105,9 @@ def shape_class(blob):
     return cls, i30, i60
 
 
-def pose_search(g, blob, offset, denom, angles, corners):
+def pose_search(g, blob, offset, denom, angles, corners, shifts=SHIFTS):
     """Best median ratio over shifts x angles. Returns best pose, its corner score, and the nominal score."""
+    zero_shift = int(np.nonzero((shifts == 0).all(axis=1))[0][0])
     ox, oy = offset
     r, c, nx, ny = outline_normals(blob)
     px, py = (c + ox).astype(np.float32), (r + oy).astype(np.float32)
@@ -119,8 +124,8 @@ def pose_search(g, blob, offset, denom, angles, corners):
         cs, sn = np.float32(np.cos(th)), np.float32(np.sin(th))
         rx, ry = cx + cs * (px - cx) - sn * (py - cy), cy + sn * (px - cx) + cs * (py - cy)
         rnx, rny = cs * nx - sn * ny, sn * nx + cs * ny
-        X = rx[None, :] + SHIFTS[:, 0:1]                  # (n_shifts, n_outline)
-        Y = ry[None, :] + SHIFTS[:, 1:2]
+        X = rx[None, :] + shifts[:, 0:1]                  # (n_shifts, n_outline)
+        Y = ry[None, :] + shifts[:, 1:2]
         prof = np.zeros(X.shape, np.float32)
         for t in T_RANGE:
             mx, my = (X + t * rnx).astype(np.float32), (Y + t * rny).astype(np.float32)
@@ -130,25 +135,29 @@ def pose_search(g, blob, offset, denom, angles, corners):
         ratio = prof / denom
         med = np.median(ratio, axis=1)
         if a == 0:
-            nominal = float(med[ZERO_SHIFT])
+            nominal = float(med[zero_shift])
         k = int(np.argmax(med))
         if best is None or med[k] > best["score"]:
-            best = dict(score=float(med[k]), angle=a, dx=int(SHIFTS[k, 0]), dy=int(SHIFTS[k, 1]),
+            best = dict(score=float(med[k]), angle=a, dx=int(shifts[k, 0]), dy=int(shifts[k, 1]),
                         corner=float(np.median(ratio[k, corner_sel])) if corners else None)
     best["nominal"] = nominal
     return best
 
 
-def analyse(g, comp, omap, cls):
+def analyse(g, comp, omap, cls, hex_shifts=HEX_SHIFTS):
     blob, offset, sid = comp["blob_mask"], comp["offset"], comp["id"]
     ring_med, ring_px = ring_median(g, blob, offset, omap, sid)
-    res = dict(id=sid, name=comp["name"], cls=cls, ring_med=ring_med, ring_px=ring_px,
-               interior=interior_median(g, blob, offset), floor=g["floor"])
+    interior = interior_median(g, blob, offset)
+    res = dict(id=sid, name=comp["name"], cls=cls, ring_med=ring_med, ring_px=ring_px, interior=interior,
+               texture=interior / ring_med if ring_med > 0 else None, floor=g["floor"])
     if ring_px < RING_MIN_PX:
         res.update(score=None, corner=None, nominal=None, angle=None, dx=None, dy=None)
         return res
     denom = max(ring_med, g["floor"])
-    res.update(pose_search(g, blob, offset, denom, HEX_ANGLES if cls == "hex" else (0,), cls == "hex"))
+    if cls == "hex":
+        res.update(pose_search(g, blob, offset, denom, HEX_ANGLES, True, hex_shifts))
+    else:
+        res.update(pose_search(g, blob, offset, denom, (0,), False))
     return res
 
 
@@ -164,13 +173,16 @@ def outline_map(components, shape):
 # --------------------------------------------------------------------------- decisions
 
 def decide(res, th):
+    """th = this setup's thresholds: {cls: {present_thr[, missing_max]}}."""
     if res["interior"] < FLAT_FRAC * res["floor"]:
         return "MISSING", "FLAT_INTERIOR"
     if res["score"] is None:
         return "UNCERTAIN", "RING_TOO_SMALL"
+    if res["cls"] == "hex" and res["texture"] is not None and res["texture"] < TEXTURE_MIN:
+        return "UNCERTAIN", "LOW_TEXTURE"
     t = th[res["cls"]]
-    if res["cls"] == "hex":
-        s, pm, mm = res["corner"], t["present_min"], t["missing_max"]
+    if res["cls"] == "hex" and "missing_max" in t:
+        s, pm, mm = res["corner"], t["present_thr"], t["missing_max"]
         if mm < pm:                       # separated: the gap is UNCERTAIN
             if s >= pm:
                 return "PRESENT", "CORNER_HIGH"
@@ -178,7 +190,8 @@ def decide(res, th):
         if s > mm:                        # overlapping: the overlap is UNCERTAIN
             return "PRESENT", "CORNER_HIGH"
         return ("MISSING", "CORNER_LOW") if s < pm else ("UNCERTAIN", "CORNER_IN_OVERLAP")
-    return ("PRESENT", "SCORE_HIGH") if res["score"] >= t["present_min"] else ("UNCERTAIN", "BELOW_T_HI")
+    s = res["corner"] if res["cls"] == "hex" else res["score"]   # no missing examples: PRESENT or UNCERTAIN
+    return ("PRESENT", "SCORE_HIGH") if s >= t["present_thr"] else ("UNCERTAIN", "BELOW_T_HI")
 
 
 def targets(key, ids):
@@ -271,57 +284,69 @@ if __name__ == "__main__":
                     assert abs(a[k] * scale - b[k]) <= 1e-4 * max(1.0, abs(a[k])), f"contrast ID {c['id']} {k}"
     print("\ncontrast check passed: TC1 BG_00 scores unchanged when the image is halved")
 
-    # calibration (FLAT_INTERIOR components excluded)
+    # per-setup calibration from each test case's labelled images (FLAT_INTERIOR components excluded)
     def flat(r):
         return r["interior"] < FLAT_FRAC * r["floor"]
-    present = [("tc1_bg", i) for i in results["tc1_bg"]] + [("tc2_bg", i) for i in results["tc2_bg"] if i not in (30, 31)]
-    missing = [("tc1_ti", 24), ("tc1_ti", 10), ("tc2_bg", 30), ("tc2_bg", 31)]
-    print("\ncalibration (FLAT_INTERIOR excluded):")
+    calib = {"tc1": ([("tc1_bg", i) for i in results["tc1_bg"]], [("tc1_ti", 24), ("tc1_ti", 10)]),
+             "tc2": ([("tc2_bg", i) for i in results["tc2_bg"] if i not in (30, 31)], [("tc2_bg", 30), ("tc2_bg", 31)])}
+    print(f"\nper-setup calibration (FLAT_INTERIOR excluded; present threshold = {SLACK} x present min):")
     th = {}
-    for cls in ("hex", "round", "other"):
-        field = "corner" if cls == "hex" else "score"
-        pv = {f"{k}:{i}": results[k][i][field] for k, i in present
-              if results[k][i]["cls"] == cls and not flat(results[k][i]) and results[k][i][field] is not None}
-        mv = {f"{k}:{i}": results[k][i][field] for k, i in missing
-              if results[k][i]["cls"] == cls and not flat(results[k][i]) and results[k][i][field] is not None}
-        pmin = min(pv, key=pv.get)
-        th[cls] = dict(present_min=pv[pmin])
-        line = f"   {cls:5} ({field}): present n={len(pv)} min {pv[pmin]:.3f} ({pmin}) median {statistics.median(pv.values()):.3f}"
-        if cls == "hex":
-            mmax = max(mv, key=mv.get)
-            th[cls]["missing_max"] = mv[mmax]
-            gap = pv[pmin] - mv[mmax]
-            line += f" | missing n={len(mv)} max {mv[mmax]:.3f} ({mmax}) | gap {gap:+.3f} -> " + \
-                    ("separated, gap = UNCERTAIN" if gap > 0 else "overlap = UNCERTAIN")
-        else:
-            line += f" | no missing calibration examples -> PRESENT if >= {pv[pmin]:.3f}, else UNCERTAIN"
-        print(line)
+    for case, (present, missing) in calib.items():
+        th[case] = {}
+        for cls in ("hex", "round", "other"):
+            field = "corner" if cls == "hex" else "score"
+            pv = {f"{k}:{i}": results[k][i][field] for k, i in present
+                  if results[k][i]["cls"] == cls and not flat(results[k][i]) and results[k][i][field] is not None}
+            mv = {f"{k}:{i}": results[k][i][field] for k, i in missing
+                  if results[k][i]["cls"] == cls and not flat(results[k][i]) and results[k][i][field] is not None}
+            if not pv:
+                continue
+            pmin = min(pv, key=pv.get)
+            th[case][cls] = dict(present_thr=SLACK * pv[pmin])
+            line = (f"   {case} {cls:5} ({field}): present n={len(pv)} min {pv[pmin]:.3f} ({pmin}) "
+                    f"median {statistics.median(pv.values()):.3f} -> threshold {SLACK * pv[pmin]:.3f}")
+            if mv:
+                mmax = max(mv, key=mv.get)
+                th[case][cls]["missing_max"] = mv[mmax]
+                gap = SLACK * pv[pmin] - mv[mmax]
+                line += f" | missing n={len(mv)} max {mv[mmax]:.3f} ({mmax}) | gap {gap:+.3f} -> " + \
+                        ("separated, gap = UNCERTAIN" if gap > 0 else "overlap = UNCERTAIN")
+            else:
+                line += " | no missing calibration examples -> PRESENT if >= threshold, else UNCERTAIN"
+            print(line)
     print(f"   FLAT_INTERIOR rule: interior median |g| < {FLAT_FRAC} x floor (MISSING)")
+    print(f"   LOW_TEXTURE rule (hex only): interior / ring median < {TEXTURE_MIN} (UNCERTAIN)")
 
     # decisions, tables, target comparison
-    mismatches, notes_all = [], []
+    mismatches, notes_all, summary = [], [], []
     for key, _, name in IMAGES:
+        counts = {"PRESENT": 0, "MISSING": 0, "UNCERTAIN": 0}
         allowed, notes = targets(key, list(results[key]))
         floor = grads[key]["floor"]
         n_nc = sum(not c["checkable"] for c in tcs[key]["components"])
         print(f"\n===== {key} ({name})  floor {floor:.3f}  flat-limit {FLAT_FRAC * floor:.3f}  "
               f"NOT_CHECKABLE: {n_nc}  time {t_img[key]:.1f}s")
         print(f"   {'ID':>3} {'class':5} {'status':9} {'reason':17} {'score':>6} {'nomin':>6} {'corner':>6} "
-              f"{'ang':>3} {'dx':>3} {'dy':>3} {'ring':>6} {'inter':>6}  target")
+              f"{'ang':>3} {'dx':>3} {'dy':>3} {'ring':>6} {'inter':>6} {'tex':>6}  target")
         for sid, r in results[key].items():
-            status, reason = decide(r, th)
+            status, reason = decide(r, th[key[:3]])
+            counts[status] += 1
             ok = status in allowed[sid]
             tgt = "/".join(sorted(allowed[sid]))
             note = f"  [{notes[sid]}]" if sid in notes else ""
             print(f"   {sid:>3} {r['cls']:5} {status:9} {reason:17} {fmt(r['score'], '>6.3f')} "
                   f"{fmt(r['nominal'], '>6.3f')} {fmt(r['corner'], '>6.3f')} {fmt(r['angle'], '>3')} "
-                  f"{fmt(r['dx'], '>3')} {fmt(r['dy'], '>3')} {r['ring_med']:>6.3f} {r['interior']:>6.3f}  "
-                  f"{tgt}{'' if ok else '  <-- MISMATCH'}{note}")
+                  f"{fmt(r['dx'], '>3')} {fmt(r['dy'], '>3')} {r['ring_med']:>6.3f} {r['interior']:>6.3f} "
+                  f"{fmt(r['texture'], '>6.3f')}  {tgt}{'' if ok else '  <-- MISMATCH'}{note}")
             if not ok:
                 mismatches.append(f"{key} ID {sid}: expected {tgt}, got {status} ({reason}){note}")
             if sid in notes:
                 notes_all.append(f"{key} ID {sid}: {notes[sid]}")
+        summary.append(f"   {key:8} PRESENT {counts['PRESENT']:>2}  MISSING {counts['MISSING']:>2}  "
+                       f"UNCERTAIN {counts['UNCERTAIN']:>2}  NOT_CHECKABLE {n_nc:>2}")
 
+    print("\nSUMMARY:")
+    print("\n".join(summary))
     print(f"\nMISMATCHES: {len(mismatches)}")
     for m in mismatches:
         print(f"   {m}")
