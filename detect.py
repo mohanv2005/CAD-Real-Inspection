@@ -243,7 +243,9 @@ def fmt(v, spec):
     return format(v, spec) if v is not None else "-".rjust(int(spec.split(".")[0].lstrip(">")) if spec[0] == ">" else 1)
 
 
-if __name__ == "__main__":
+def run():
+    """Full pipeline with the printed report. Returns {key: dict(name, tc, results, decisions, counts,
+    n_nc, th)}; decisions = {id: (status, reason)}, th = that setup's thresholds per class."""
     t_start = time.perf_counter()
     sanity_checks()
 
@@ -318,9 +320,10 @@ if __name__ == "__main__":
     print(f"   LOW_TEXTURE rule (hex only): interior / ring median < {TEXTURE_MIN} (UNCERTAIN)")
 
     # decisions, tables, target comparison
-    mismatches, notes_all, summary = [], [], []
+    mismatches, notes_all, summary, out = [], [], [], {}
     for key, _, name in IMAGES:
         counts = {"PRESENT": 0, "MISSING": 0, "UNCERTAIN": 0}
+        decisions = {}
         allowed, notes = targets(key, list(results[key]))
         floor = grads[key]["floor"]
         n_nc = sum(not c["checkable"] for c in tcs[key]["components"])
@@ -331,6 +334,7 @@ if __name__ == "__main__":
         for sid, r in results[key].items():
             status, reason = decide(r, th[key[:3]])
             counts[status] += 1
+            decisions[sid] = (status, reason)
             ok = status in allowed[sid]
             tgt = "/".join(sorted(allowed[sid]))
             note = f"  [{notes[sid]}]" if sid in notes else ""
@@ -344,6 +348,8 @@ if __name__ == "__main__":
                 notes_all.append(f"{key} ID {sid}: {notes[sid]}")
         summary.append(f"   {key:8} PRESENT {counts['PRESENT']:>2}  MISSING {counts['MISSING']:>2}  "
                        f"UNCERTAIN {counts['UNCERTAIN']:>2}  NOT_CHECKABLE {n_nc:>2}")
+        out[key] = dict(name=name, tc=tcs[key], results=results[key], decisions=decisions,
+                        counts=dict(counts, NOT_CHECKABLE=n_nc), n_nc=n_nc, th=th[key[:3]])
 
     print("\nSUMMARY:")
     print("\n".join(summary))
@@ -354,3 +360,8 @@ if __name__ == "__main__":
     for n in notes_all:
         print(f"   {n}")
     print(f"\ntotal run time {time.perf_counter() - t_start:.1f}s")
+    return out
+
+
+if __name__ == "__main__":
+    run()
