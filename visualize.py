@@ -21,6 +21,10 @@ JPEG_W, JPEG_Q = 1600, 80
 FILL_ALPHA = 0.35
 COLORS = {"PRESENT": (0, 200, 0), "MISSING": (0, 0, 255), "UNCERTAIN": (0, 165, 255)}   # BGR
 FONT = cv2.FONT_HERSHEY_SIMPLEX
+REASON_TEXT = {"FLAT_INTERIOR": "no structure in region (absent / painted over)",   # header only; CSV keeps codes
+               "CORNER_LOW": "hex corners not found (empty hole)",
+               "LOW_TEXTURE": "surface covered / occluded",
+               "BELOW_T_HI": "weak outline evidence"}
 EXPECTED = {"tc1_bg": (14, 0, 0, 18), "tc1_ti": (12, 2, 0, 18), "tc1_ti2": (13, 0, 1, 18),
             "tc1_ti3": (13, 0, 1, 18), "tc2_bg": (6, 2, 0, 24)}
 
@@ -46,7 +50,22 @@ def put_text(img, text, org, scale, color, thick):
     cv2.putText(img, text, org, FONT, scale, color, thick, cv2.LINE_AA)
 
 
-def draw_panel(img, comps, decisions, lw, lscale, lthick, fill):
+def label_pos(comp, cls, tw, th, lw, W):
+    """Hex bolts: left of the part; ID 2 (box): inside the middle of its top edge; others: right of the part."""
+    ox, oy = comp["offset"]
+    h, w = comp["blob_mask"].shape
+    if comp["id"] == 2:
+        ys, xs = np.nonzero(comp["blob_mask"])
+        xm = int(np.median(xs))                         # middle column; its topmost pixel is the top edge
+        x, y = ox + xm - tw // 2, oy + int(ys[xs == xm].min()) + 3 * lw + th
+    elif cls == "hex":
+        x, y = ox - tw - lw - 2, oy + th
+    else:
+        x, y = ox + w + lw + 2, oy + th
+    return int(min(max(x, 2), W - tw - 2)), int(max(y, th + 2))
+
+
+def draw_panel(img, comps, decisions, results, lw, lscale, lthick, fill):
     H, W = img.shape[:2]
     for comp in comps:
         if not comp["checkable"]:
@@ -60,11 +79,8 @@ def draw_panel(img, comps, decisions, lw, lscale, lthick, fill):
             m = comp["blob_mask"]
             region[m] = ((1 - FILL_ALPHA) * region[m] + FILL_ALPHA * np.array(col, np.float32)).astype(np.uint8)
         cv2.drawContours(img, contours_of(comp), -1, col, lw, cv2.LINE_AA)
-        ox, oy = comp["offset"]
-        w = comp["blob_mask"].shape[1]
         (tw, th), _ = cv2.getTextSize(str(comp["id"]), FONT, lscale, lthick)
-        x = min(ox + w + 2, W - tw - 2)
-        y = max(oy + th, th + 2)
+        x, y = label_pos(comp, results[comp["id"]]["cls"], tw, th, lw, W)
         put_text(img, str(comp["id"]), (x, y), lscale, (255, 255, 255), lthick)
 
 
@@ -74,19 +90,24 @@ def composite(key, d):
     assert real.shape == cad.shape, f"{key}: real {real.shape} vs CAD {cad.shape}"
     H, W = real.shape[:2]
     u = 2 * W / JPEG_W                                  # full-res pixels per JPEG pixel
-    lw = max(2, round(W / 700))
+    lw = max(3, round(W / 400))
     lscale, lthick = 0.45 * u, max(1, round(u))
-    draw_panel(real, tc["components"], d["decisions"], lw, lscale, lthick, fill=True)
-    draw_panel(cad, tc["components"], d["decisions"], lw, lscale, lthick, fill=False)
+    draw_panel(real, tc["components"], d["decisions"], d["results"], lw, lscale, lthick, fill=True)
+    draw_panel(cad, tc["components"], d["decisions"], d["results"], lw, lscale, lthick, fill=False)
 
     c = d["counts"]
-    unc = [f"ID {i} {r}" for i, (s, r) in d["decisions"].items() if s == "UNCERTAIN"]
+
+    def listed(status):
+        ids = [f"ID {i} ({REASON_TEXT.get(r, r)})" for i, (s, r) in d["decisions"].items() if s == status]
+        return f"{status}: " + (", ".join(ids) if ids else "none")
+
     tscale, tthick, line_h = 0.6 * u, max(1, round(1.2 * u)), int(28 * u)
     lines = [f"{key}  {tc['case_dir'].replace(ROOT, '').lstrip(os.sep)}{os.sep}{d['name']}   "
-             f"P {c['PRESENT']}  M {c['MISSING']}  U {c['UNCERTAIN']}  NC {c['NOT_CHECKABLE']} (not drawn)",
+             f"P {c['PRESENT']}  M {c['MISSING']}  U {c['UNCERTAIN']}  NC {c['NOT_CHECKABLE']} (not drawn)   |   "
+             f"left: real photo, right: CAD render (brightened x{gain:.1f} for display only)",
              None,                                       # legend line (drawn with swatches)
-             "UNCERTAIN: " + ("; ".join(unc) if unc else "none") +
-             f"   |   left: real photo, right: CAD render (brightened x{gain:.1f} for display only)"]
+             listed("MISSING"),
+             listed("UNCERTAIN")]
     header = np.full((line_h * len(lines) + line_h // 2, 2 * W, 3), 40, np.uint8)
     x0 = int(10 * u)
     for k, text in enumerate(lines):
