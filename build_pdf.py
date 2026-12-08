@@ -2,12 +2,14 @@
 
 Pages: title + method + results table (portrait); one composite per image (landscape, the JPEGs from
 visualize.py embedded as JPEG); Problem Statement 2 from docs/PS2_architecture.md (portrait, Consolas for
-the diagram); limitations. Counts in the results table are read from outputs/results.csv.
+the diagram); limitations. Counts in the results table are read from docs/results.csv. The finished PDF is
+copied to docs/submission.pdf (tracked) once the size and JPEG checks pass.
 Run (after visualize.py):  .venv\\Scripts\\python.exe build_pdf.py
 """
 import os
 import re
 import csv
+import shutil
 import datetime
 from xml.sax.saxutils import escape
 
@@ -20,19 +22,20 @@ from reportlab.pdfbase import pdfmetrics
 from reportlab.pdfbase.ttfonts import TTFont
 from reportlab.lib.fonts import addMapping
 from reportlab.platypus import (BaseDocTemplate, Frame, PageTemplate, NextPageTemplate, PageBreak, Paragraph,
-                                Spacer, Table, TableStyle, Preformatted, Image, ListFlowable, ListItem,
-                                KeepTogether)
+                                Spacer, Table, TableStyle, Preformatted, Image, ListFlowable, ListItem)
 
 from loader import ROOT
 
 OUT_PDF = os.path.join(ROOT, "outputs", "submission.pdf")
+DOCS_PDF = os.path.join(ROOT, "docs", "submission.pdf")         # tracked copy, written after the checks pass
 VIS_DIR = os.path.join(ROOT, "outputs", "vis")
-CSV_PATH = os.path.join(ROOT, "outputs", "results.csv")
+CSV_PATH = os.path.join(ROOT, "docs", "results.csv")
 PS2_MD = os.path.join(ROOT, "docs", "PS2_architecture.md")
 MAX_BYTES = 1_000_000
 rl_config.useA85 = 0          # store image bytes raw (ASCII85 text encoding would add 25%)
 FONTS = r"C:\Windows\Fonts"
 GITHUB = "https://github.com/mohanv2005/CAD-Real-Inspection"
+NAME, REG_NO = "D MOHAN SIMHA VARMA", "23BCE9229"
 TITLE = "CAD vs Real Image Component Inspection - VizExperts Applied AI Developer Intern Assignment"
 
 IMAGES = [("tc1_bg", "TC1 BG_00", "TC1 BG_00 (unmodified reference photo): all 14 checkable parts PRESENT."),
@@ -214,7 +217,7 @@ def build():
     pw, ph = A4
     lw, lh = landscape(A4)
     m = 15 * mm
-    doc = BaseDocTemplate(OUT_PDF, pagesize=A4, title=TITLE, author="[NAME]", pageCompression=1,
+    doc = BaseDocTemplate(OUT_PDF, pagesize=A4, title=TITLE, author=f"{NAME} ({REG_NO})", pageCompression=1,
                           leftMargin=m, rightMargin=m, topMargin=m, bottomMargin=m)
     doc.addPageTemplates([
         PageTemplate("portrait", [Frame(m, m, pw - 2 * m, ph - 2 * m, id="p")], onPage=footer, pagesize=A4),
@@ -223,8 +226,8 @@ def build():
     ])
 
     story = [Paragraph(escape(TITLE), st["title"]),
-             Paragraph("<b>Name:</b> [NAME]", st["body"]),
-             Paragraph("<b>Reg No:</b> [REG NO]", st["body"]),
+             Paragraph(f"<b>Name:</b> {escape(NAME)}", st["body"]),
+             Paragraph(f"<b>Reg No:</b> {escape(REG_NO)}", st["body"]),
              Paragraph(f"<b>Date:</b> {datetime.date.today():%d %B %Y}", st["body"]),
              Paragraph(f'<b>GitHub:</b> <link href="{GITHUB}" color="blue">{GITHUB}</link>', st["body"]),
              Spacer(1, 6),
@@ -247,7 +250,7 @@ def build():
                                ("VALIGN", (0, 0), (-1, -1), "TOP")]))
     story += [table, Spacer(1, 4),
               Paragraph("P = PRESENT, M = MISSING, U = UNCERTAIN, NC = NOT_CHECKABLE (hidden or sliver-only "
-                        "in this CAD view). Per-component results: outputs/results.csv in the repository.",
+                        "in this CAD view). Per-component results: docs/results.csv in the repository.",
                         st["small"])]
 
     story.append(NextPageTemplate("landscape"))
@@ -283,3 +286,5 @@ if __name__ == "__main__":
     assert n_dct == len(jpgs), f"expected {len(jpgs)} JPEG (DCTDecode) images in the PDF, found {n_dct}"
     assert size < MAX_BYTES, f"PDF is {size:,} bytes, limit {MAX_BYTES:,}"
     print(f"checks passed: < {MAX_BYTES:,} bytes; {n_dct} images embedded as JPEG (DCTDecode)")
+    shutil.copyfile(OUT_PDF, DOCS_PDF)
+    print(f"copied -> {os.path.relpath(DOCS_PDF, ROOT)}")

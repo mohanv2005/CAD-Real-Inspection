@@ -8,6 +8,7 @@ Run:  .venv\\Scripts\\python.exe visualize.py
 """
 import os
 import csv
+import shutil
 
 import numpy as np
 import cv2
@@ -17,6 +18,8 @@ from detect import run
 
 OUT_DIR = os.path.join(ROOT, "outputs", "vis")
 CSV_PATH = os.path.join(ROOT, "outputs", "results.csv")
+CSV_DOCS = os.path.join(ROOT, "docs", "results.csv")          # tracked copy (outputs/ is gitignored)
+DOCS_EXAMPLE = "tc2_bg"                                       # composite copied to docs/ for the README
 JPEG_W, JPEG_Q = 1600, 80
 FILL_ALPHA = 0.35
 COLORS = {"PRESENT": (0, 200, 0), "MISSING": (0, 0, 255), "UNCERTAIN": (0, 165, 255)}   # BGR
@@ -167,11 +170,18 @@ if __name__ == "__main__":
         print(f"   {key:8} composite {img.shape[1]}x{img.shape[0]}  jpeg {small.shape[1]}x{small.shape[0]} "
               f"{kb:6.1f} KB  ({c['PRESENT']}/{c['MISSING']}/{c['UNCERTAIN']}/{c['NOT_CHECKABLE']})")
     print(f"   JPEG total {total_kb:.1f} KB")
+    example = os.path.join(ROOT, "docs", f"{DOCS_EXAMPLE}.jpg")
+    shutil.copyfile(os.path.join(OUT_DIR, f"{DOCS_EXAMPLE}.jpg"), example)
+    print(f"   copied {DOCS_EXAMPLE}.jpg -> {os.path.relpath(example, ROOT)}")
 
-    with open(CSV_PATH, "w", newline="", encoding="utf-8") as fh:
-        wr = csv.writer(fh)
-        wr.writerow(["image", "id", "name", "class", "status", "reason", "score", "corner", "threshold", "missing_max"])
-        wr.writerows(rows)
+    for path in (CSV_PATH, CSV_DOCS):
+        with open(path, "w", newline="", encoding="utf-8") as fh:
+            wr = csv.writer(fh)
+            wr.writerow(["image", "id", "name", "class", "status", "reason", "score", "corner", "threshold",
+                         "missing_max"])
+            wr.writerows(rows)
+    with open(CSV_PATH, "rb") as a, open(CSV_DOCS, "rb") as b:
+        assert a.read() == b.read(), "docs/results.csv differs from outputs/results.csv"
 
     assert len(written) == 10 and all(os.path.isfile(p) for p in written), written
     with open(CSV_PATH, newline="", encoding="utf-8") as fh:
