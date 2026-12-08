@@ -51,7 +51,7 @@ def put_text(img, text, org, scale, color, thick):
 
 
 def label_pos(comp, cls, tw, th, lw, W):
-    """Hex bolts: left of the part; ID 2 (box): inside the middle of its top edge; others: right of the part."""
+    """Hex bolts: centred above the part; ID 2 (box): inside the middle of its top edge; others: right of the part."""
     ox, oy = comp["offset"]
     h, w = comp["blob_mask"].shape
     if comp["id"] == 2:
@@ -59,7 +59,7 @@ def label_pos(comp, cls, tw, th, lw, W):
         xm = int(np.median(xs))                         # middle column; its topmost pixel is the top edge
         x, y = ox + xm - tw // 2, oy + int(ys[xs == xm].min()) + 3 * lw + th
     elif cls == "hex":
-        x, y = ox - tw - lw - 2, oy + th
+        x, y = ox + w // 2 - tw // 2, oy - lw - 2      # centred above the bolt
     else:
         x, y = ox + w + lw + 2, oy + th
     return int(min(max(x, 2), W - tw - 2)), int(max(y, th + 2))
