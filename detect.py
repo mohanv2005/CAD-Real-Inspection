@@ -203,10 +203,6 @@ def targets(key, ids):
                 "tc2_bg": {30: {"MISSING"}, 31: {"MISSING"}, 28: {"PRESENT"}, 29: {"PRESENT"}}}
     allowed.update(explicit.get(key, {}))
     notes = {}
-    if key.startswith("tc1"):
-        notes[27] = "pending visual check"
-    else:
-        notes.update({15: "pending visual check", 19: "pending visual check"})
     if key == "tc1_ti2":
         notes[10] = "ALTERED_APPEARANCE flag not implemented"
     return allowed, notes
